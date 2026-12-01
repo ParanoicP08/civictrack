@@ -1,5 +1,7 @@
-import { MapContainer, TileLayer, CircleMarker, Popup } from "react-leaflet";
-import { useEffect, useState } from "react";
+import "leaflet/dist/leaflet.css";
+import { MapContainer, TileLayer, CircleMarker, Popup, useMapEvents } from "react-leaflet";
+import MarkerClusterGroup from "react-leaflet-cluster";
+import { useEffect, useRef, useState } from "react";
 import { fetchIssues, API_ORIGIN, CATEGORIES, CATEGORY_COLORS, CATEGORY_LABELS, updateStatus, getAdminKey, setAdminKey } from "../api";
 
 const STATUS_LABELS = {
@@ -9,6 +11,24 @@ const STATUS_LABELS = {
   rejected: "Rejected",
 };
 
+// Middle of the backend's GEOFENCE box (backend/config.js). Keep these in
+// sync — the map now opens on the survey area itself instead of whichever
+// report happens to be newest.
+const SURVEY_CENTER = [19.1, 73.0];
+const SURVEY_ZOOM = 12;
+
+// The Google Maps pattern: after the user stops panning/zooming, refetch
+// only the reports inside the visible bounds. Debounced so a fling across
+// the map fires one request, not ten.
+const VIEWPORT_DEBOUNCE_MS = 400;
+
+function ViewportFetcher({ onMoveEnd }) {
+  useMapEvents({
+    moveend: (map) => onMoveEnd(map.getBounds()),
+  });
+  return null;
+}
+
 export default function MapView() {
   const [issues, setIssues] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -17,14 +37,22 @@ export default function MapView() {
   const [adminKeyInput, setAdminKeyInput] = useState(getAdminKey());
   const [error, setError] = useState(null);
   const [loadingError, setLoadingError] = useState(null);
+  const boundsRef = useRef(null);
+  const debounceRef = useRef(null);
 
-  async function load() {
+  async function load(bounds = boundsRef.current) {
     setLoading(true);
     setLoadingError(null);
     try {
       const params = {};
       if (filter) params.category = filter;
       if (statusFilter) params.status = statusFilter;
+      if (bounds) {
+        params.minLat = bounds.getSouth().toFixed(6);
+        params.maxLat = bounds.getNorth().toFixed(6);
+        params.minLng = bounds.getWest().toFixed(6);
+        params.maxLng = bounds.getEast().toFixed(6);
+      }
       const data = await fetchIssues(params);
       setIssues(data);
     } catch {
@@ -36,9 +64,13 @@ export default function MapView() {
 
   useEffect(() => { load(); /* eslint-disable-next-line */ }, [filter, statusFilter]);
 
-  const center = issues.length
-    ? [issues[0].lat, issues[0].lng]
-    : [19.076, 72.878]; // fallback until real data exists
+  // The map stays mounted now (no remount per fetch — that reset the view on
+  // every load), so pans/zooms survive refetches and clusters re-split live.
+  function handleMoveEnd(bounds) {
+    boundsRef.current = bounds;
+    if (debounceRef.current) clearTimeout(debounceRef.current);
+    debounceRef.current = setTimeout(() => load(bounds), VIEWPORT_DEBOUNCE_MS);
+  }
 
   async function handleStatusChange(id, status) {
     setError(null);
@@ -104,15 +136,14 @@ export default function MapView() {
         </div>
       </div>
 
-      {loading ? (
-        <p>Loading…</p>
-      ) : (
-        <div className="map-page">
-          <MapContainer center={center} zoom={14} style={{ height: "100%", width: "100%" }}>
-            <TileLayer
-              attribution='&copy; OpenStreetMap contributors'
-              url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
-            />
+      <div className="map-page" style={{ position: "relative" }}>
+        <MapContainer center={SURVEY_CENTER} zoom={SURVEY_ZOOM} style={{ height: "100%", width: "100%" }}>
+          <TileLayer
+            attribution='&copy; OpenStreetMap contributors'
+            url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
+          />
+          <ViewportFetcher onMoveEnd={handleMoveEnd} />
+          <MarkerClusterGroup chunkedLoading showCoverageOnHover={false}>
             {issues.map((issue) => (
               <CircleMarker
                 key={issue.id}
@@ -162,11 +193,31 @@ export default function MapView() {
                 </Popup>
               </CircleMarker>
             ))}
-          </MapContainer>
-        </div>
-      )}
+          </MarkerClusterGroup>
+        </MapContainer>
+        {loading && (
+          <div
+            style={{
+              position: "absolute",
+              top: 10,
+              right: 10,
+              zIndex: 1000,
+              background: "rgba(255,255,255,0.92)",
+              border: "1px solid #ccc",
+              borderRadius: 6,
+              padding: "4px 10px",
+              fontSize: 13,
+              color: "#333",
+            }}
+          >
+            Updating…
+          </div>
+        )}
+      </div>
       {!loading && issues.length === 0 && (
-        <p style={{ color: "#666", marginTop: 12 }}>No issues reported yet — submit one from the "Report" tab.</p>
+        <p style={{ color: "#666", marginTop: 12 }}>
+          No issues in this map area yet — pan the map or submit one from the "Report" tab.
+        </p>
       )}
       <div className="map-legend">
         {CATEGORIES.map(({ value, label }) => (

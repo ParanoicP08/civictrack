@@ -62,9 +62,13 @@ const VALID_CATEGORIES = ["pothole", "footpath", "drainage", "streetlight", "sig
 const VALID_SEVERITIES = ["low", "medium", "high", "critical"];
 const VALID_STATUSES = ["pending", "verified", "resolved", "rejected"];
 
-// GET /api/issues?category=&status=
+// GET /api/issues?category=&status=&minLat=&maxLat=&minLng=&maxLng=
+// The bbox params are the Google Maps-style viewport fetch: the map asks only
+// for the area it is showing, debounced after each pan/zoom. All four corners
+// must be present and numeric, otherwise the bbox is ignored and everything
+// matching the filters is returned (as before).
 router.get("/", (req, res) => {
-  const { category, status } = req.query;
+  const { category, status, minLat, maxLat, minLng, maxLng } = req.query;
   let query = "SELECT * FROM issues";
   const clauses = [];
   const params = [];
@@ -76,8 +80,13 @@ router.get("/", (req, res) => {
     clauses.push("status = ?");
     params.push(status);
   }
+  const bbox = [minLat, maxLat, minLng, maxLng].map((value) => Number.parseFloat(value));
+  if (bbox.every((n) => Number.isFinite(n))) {
+    clauses.push("lat >= ? AND lat <= ? AND lng >= ? AND lng <= ?");
+    params.push(bbox[0], bbox[1], bbox[2], bbox[3]);
+  }
   if (clauses.length) query += " WHERE " + clauses.join(" AND ");
-  query += " ORDER BY created_at DESC";
+  query += " ORDER BY created_at DESC LIMIT 500";
   const rows = db.prepare(query).all(...params);
   res.json(rows);
 });
